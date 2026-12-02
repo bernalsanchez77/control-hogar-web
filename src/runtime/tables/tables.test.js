@@ -1,0 +1,210 @@
+import { createUserSlice } from '../../store/slices/userSlice';
+
+jest.mock('../../store/store', () => ({
+  store: {
+    getState: jest.fn(),
+  },
+}));
+
+jest.mock('../global/roku', () => ({
+  __esModule: true,
+  default: {
+    playStateInterval: null,
+    activatePlayStateListener: jest.fn(),
+    stopPlayStateListener: jest.fn(),
+    updateDataInSelections: jest.fn(),
+  },
+}));
+
+jest.mock('./modules/screensHandler', () => ({ __esModule: true, default: { external: jest.fn(), internal: jest.fn() } }));
+jest.mock('./modules/devicesHandler', () => ({ __esModule: true, default: { external: jest.fn(), internal: jest.fn() } }));
+jest.mock('./modules/userDevicesHandler', () => ({ __esModule: true, default: jest.fn() }));
+jest.mock('./modules/youtubeVideosHandler', () => ({ __esModule: true, default: { external: jest.fn(), internal: jest.fn() } }));
+jest.mock('./modules/rokuAppsHandler', () => ({ __esModule: true, default: { external: jest.fn(), internal: jest.fn() } }));
+jest.mock('./modules/toolbarHandler', () => ({ __esModule: true, default: { external: jest.fn(), internal: jest.fn() } }));
+jest.mock('./modules/hdmiSalaHandler', () => ({ __esModule: true, default: { external: jest.fn(), internal: jest.fn() } }));
+jest.mock('./modules/cableChannelsHandler', () => ({ __esModule: true, default: { external: jest.fn(), internal: jest.fn() } }));
+jest.mock('./modules/arrowsHandler', () => ({ __esModule: true, default: { external: jest.fn(), internal: jest.fn() } }));
+jest.mock('./modules/levelsHandler', () => ({ __esModule: true, default: { external: jest.fn(), internal: jest.fn() } }));
+jest.mock('./modules/searchHandler', () => ({ __esModule: true, default: { external: jest.fn(), internal: jest.fn() } }));
+
+import { store } from '../../store/store';
+import roku from '../global/roku';
+import tables from './tables';
+
+describe('Tables leader gate and leader change handling', () => {
+  let mockState;
+
+  beforeEach(() => {
+    tables.userNameDevice = '';
+    mockState = {
+      userNameDevicesSt: 'user-a',
+      skipLeaderSt: false,
+      isConnectedToNokySt: true,
+      selectionsSt: [{ table: 'leader', id: 'user-a' }],
+    };
+    store.getState.mockImplementation(() => mockState);
+    roku.playStateInterval = null;
+    roku.activatePlayStateListener.mockImplementation(() => {});
+    roku.stopPlayStateListener.mockImplementation(() => {});
+    roku.updateDataInSelections.mockResolvedValue(undefined);
+  });
+
+  describe('verifyUser() and handleChange() in leader mode (skipLeaderSt === false)', () => {
+    test('non-leader client does not call fn.external and still calls fn.internal, even when leader triggered the change', async () => {
+      mockState.userNameDevicesSt = 'user-b';
+      mockState.selectionsSt = [{ table: 'leader', id: 'user-a' }];
+      const fn = { external: jest.fn().mockResolvedValue(undefined), internal: jest.fn() };
+
+      await tables.handleChange(fn, { id: 'old' }, { id: 'new', triggerUser: 'user-a' }, 'UPDATE');
+
+      expect(fn.external).not.toHaveBeenCalled();
+      expect(fn.internal).toHaveBeenCalledTimes(1);
+    });
+
+    test('leader client calls both fn.external and fn.internal, even when a non-leader triggered the change', async () => {
+      mockState.userNameDevicesSt = 'user-a';
+      mockState.selectionsSt = [{ table: 'leader', id: 'user-a' }];
+      const fn = { external: jest.fn().mockResolvedValue(undefined), internal: jest.fn() };
+
+      await tables.handleChange(fn, { id: 'old' }, { id: 'new', triggerUser: 'user-b' }, 'UPDATE');
+
+      expect(fn.external).toHaveBeenCalledTimes(1);
+      expect(fn.internal).toHaveBeenCalledTimes(1);
+    });
+
+    test('missing leader row in selectionsSt denies fn.external and still calls fn.internal', async () => {
+      mockState.userNameDevicesSt = 'user-a';
+      mockState.selectionsSt = [];
+      const fn = { external: jest.fn().mockResolvedValue(undefined), internal: jest.fn() };
+
+      await tables.handleChange(fn, { id: 'old' }, { id: 'new', triggerUser: 'user-a' }, 'UPDATE');
+
+      expect(fn.external).not.toHaveBeenCalled();
+      expect(fn.internal).toHaveBeenCalledTimes(1);
+    });
+
+    test('empty userNameDevicesSt and empty leader id denies fn.external (does not match empty strings)', async () => {
+      mockState.userNameDevicesSt = '';
+      mockState.selectionsSt = [{ table: 'leader', id: '' }];
+      const fn = { external: jest.fn().mockResolvedValue(undefined), internal: jest.fn() };
+
+      await tables.handleChange(fn, { id: 'old' }, { id: 'new', triggerUser: '' }, 'UPDATE');
+
+      expect(tables.verifyUser('')).toBe(false);
+      expect(fn.external).not.toHaveBeenCalled();
+      expect(fn.internal).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('development bypass characterization (skipLeaderSt === true)', () => {
+    test('userSlice keeps skipLeaderSt default as true', () => {
+      const slice = createUserSlice(jest.fn(), jest.fn());
+      expect(slice.skipLeaderSt).toBe(true);
+    });
+
+    test('when skipLeaderSt is true, self-triggered command runs fn.external even on a non-leader client', async () => {
+      mockState.skipLeaderSt = true;
+      mockState.userNameDevicesSt = 'user-b';
+      mockState.selectionsSt = [{ table: 'leader', id: 'user-a' }];
+      const fn = { external: jest.fn().mockResolvedValue(undefined), internal: jest.fn() };
+
+      await tables.handleChange(fn, { id: 'old' }, { id: 'new', triggerUser: 'user-b' }, 'UPDATE');
+
+      expect(fn.external).toHaveBeenCalledTimes(1);
+      expect(fn.internal).toHaveBeenCalledTimes(1);
+    });
+
+    test('when skipLeaderSt is true, other-user or missing triggerUser skips fn.external and runs fn.internal', async () => {
+      mockState.skipLeaderSt = true;
+      mockState.userNameDevicesSt = 'user-a';
+      mockState.selectionsSt = [{ table: 'leader', id: 'user-a' }];
+      const fn = { external: jest.fn().mockResolvedValue(undefined), internal: jest.fn() };
+
+      await tables.handleChange(fn, { id: 'old' }, { id: 'new', triggerUser: 'user-b' }, 'UPDATE');
+      await tables.handleChange(fn, { id: 'old' }, { id: 'new' }, 'UPDATE');
+
+      expect(fn.external).not.toHaveBeenCalled();
+      expect(fn.internal).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('onSelectionsTableChange case "leader" -> handleLeaderChange', () => {
+    test('starts Roku polling and updates selections once when gaining leadership on Noky (even with cold userNameDevice)', async () => {
+      mockState.userNameDevicesSt = 'user-a';
+      mockState.isConnectedToNokySt = true;
+
+      await tables.onSelectionsTableChange(
+        { table: 'leader', id: 'user-b' },
+        { table: 'leader', id: 'user-a' },
+        'UPDATE'
+      );
+
+      expect(roku.activatePlayStateListener).toHaveBeenCalledTimes(1);
+      expect(roku.updateDataInSelections).toHaveBeenCalledTimes(1);
+      expect(roku.stopPlayStateListener).not.toHaveBeenCalled();
+    });
+
+    test('does not start Roku polling when gaining leadership off Noky and stops active interval', async () => {
+      mockState.userNameDevicesSt = 'user-a';
+      mockState.isConnectedToNokySt = false;
+      roku.playStateInterval = 123;
+
+      await tables.onSelectionsTableChange(
+        { table: 'leader', id: 'user-b' },
+        { table: 'leader', id: 'user-a' },
+        'UPDATE'
+      );
+
+      expect(roku.activatePlayStateListener).not.toHaveBeenCalled();
+      expect(roku.updateDataInSelections).not.toHaveBeenCalled();
+      expect(roku.stopPlayStateListener).toHaveBeenCalledTimes(1);
+    });
+
+    test('stops Roku polling once when losing leadership while playStateInterval is active', async () => {
+      mockState.userNameDevicesSt = 'user-a';
+      mockState.isConnectedToNokySt = true;
+      roku.playStateInterval = 456;
+
+      await tables.onSelectionsTableChange(
+        { table: 'leader', id: 'user-a' },
+        { table: 'leader', id: 'user-b' },
+        'UPDATE'
+      );
+
+      expect(roku.activatePlayStateListener).not.toHaveBeenCalled();
+      expect(roku.updateDataInSelections).not.toHaveBeenCalled();
+      expect(roku.stopPlayStateListener).toHaveBeenCalledTimes(1);
+    });
+
+    test('is a no-op when leader id has not changed', async () => {
+      mockState.userNameDevicesSt = 'user-a';
+      mockState.isConnectedToNokySt = true;
+      roku.playStateInterval = 789;
+
+      await tables.onSelectionsTableChange(
+        { table: 'leader', id: 'user-a' },
+        { table: 'leader', id: 'user-a' },
+        'UPDATE'
+      );
+
+      expect(roku.activatePlayStateListener).not.toHaveBeenCalled();
+      expect(roku.updateDataInSelections).not.toHaveBeenCalled();
+      expect(roku.stopPlayStateListener).not.toHaveBeenCalled();
+    });
+
+    test('does not start Roku polling when userNameDevicesSt and new leader id are both empty', async () => {
+      mockState.userNameDevicesSt = '';
+      mockState.isConnectedToNokySt = true;
+
+      await tables.onSelectionsTableChange(
+        { table: 'leader', id: 'user-a' },
+        { table: 'leader', id: '' },
+        'UPDATE'
+      );
+
+      expect(roku.activatePlayStateListener).not.toHaveBeenCalled();
+      expect(roku.updateDataInSelections).not.toHaveBeenCalled();
+    });
+  });
+});

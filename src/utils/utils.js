@@ -231,35 +231,63 @@ class Utils {
   sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
   }
+  /**
+   * Selects the expected leader ID from `usersInTable` and current `usersInPresence`.
+   *
+   * Presence membership is derived directly from `usersInPresence` IDs rather than
+   * `user.isInPresence` booleans on `usersInTable`, which can still be stale (`true`)
+   * during a `sync` pass before drift repair or after an unclean disconnect.
+   *
+   * Priority (excluding `leftUser` when provided, newest `date` first):
+   * 1. Empty `usersInTable` (after exclusion) -> `undefined` (no valid leader).
+   * 2. Empty `usersInPresence` -> newest row in `usersInTable` (last connected fallback).
+   * 3. Single user in presence -> that user if present in `usersInTable`, else newest row.
+   * 4. Multiple users in presence -> newest `isConnectedToNoky` + present -> newest present -> newest row.
+   */
   getExpectedLeader(usersInTable, usersInPresence, leftUser = null) {
     // users without leftUser
-    if (leftUser) {
-      usersInTable = usersInTable.filter(d => d.id !== leftUser);
+    const eligibleUsers = leftUser
+      ? usersInTable.filter(d => d.id !== leftUser)
+      : usersInTable;
+
+    const usersInTableSortedByDate = [...eligibleUsers].sort((a, b) => new Date(b.date) - new Date(a.date));
+    if (usersInTableSortedByDate.length === 0) {
+      return undefined;
     }
 
-    // if only one user in presence, return it
-    if (usersInPresence.length === 1) {
-      return usersInTable.find(user => user.id === usersInPresence[0].id).id;
-    } else {
-      // if more than one user in presence, return the one from the usersInTable with the newest date and isConnectedToNoky true and isInPresence true
-      const usersInTableSortedByDate = [...usersInTable].sort((a, b) => new Date(b.date) - new Date(a.date));
-      const leaderInPresenceAndConnectedToNoky = usersInTableSortedByDate.find(user => user.isConnectedToNoky && user.isInPresence);
-      if (leaderInPresenceAndConnectedToNoky) {
-        return leaderInPresenceAndConnectedToNoky.id;
-      } else {
-        // if no leader in presence and connected to noky, return the one from the usersInTable with the newest date and isInPresence true
-        const leaderInPresence = usersInTableSortedByDate.find(user => user.isInPresence);
-        if (leaderInPresence) {
-          return leaderInPresence.id;
-        } else {
-          // if no leader in presence, return the first user in the usersInTableSortedByDate
-          const leaderInTable = usersInTableSortedByDate[0];
-          if (leaderInTable) {
-            return leaderInTable.id;
-          }
-        }
-      }
+    const presenceList = Array.isArray(usersInPresence) ? usersInPresence : [];
+    const presenceIds = new Set(presenceList.map(u => u.id));
+
+    // if no one is in presence, fall back to the last connected user in usersInTable
+    if (presenceIds.size === 0) {
+      return usersInTableSortedByDate[0].id;
     }
+
+    // if only one user in presence, return it when present in usersInTable
+    if (presenceIds.size === 1) {
+      const singlePresenceUser = usersInTableSortedByDate.find(user => presenceIds.has(user.id));
+      if (singlePresenceUser) {
+        return singlePresenceUser.id;
+      }
+      return usersInTableSortedByDate[0].id;
+    }
+
+    // prefer newest user in presence and connected to Noky
+    const leaderInPresenceAndConnectedToNoky = usersInTableSortedByDate.find(
+      user => user.isConnectedToNoky && presenceIds.has(user.id)
+    );
+    if (leaderInPresenceAndConnectedToNoky) {
+      return leaderInPresenceAndConnectedToNoky.id;
+    }
+
+    // else prefer newest user in presence
+    const leaderInPresence = usersInTableSortedByDate.find(user => presenceIds.has(user.id));
+    if (leaderInPresence) {
+      return leaderInPresence.id;
+    }
+
+    // fallback to newest user in usersInTable
+    return usersInTableSortedByDate[0].id;
   }
   async getIsConnectedToInternet() {
     try {

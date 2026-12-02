@@ -87,7 +87,7 @@ const handleUserDevices = async (userBefore, userNow, eventType, userNameDevice,
       clearInterval(store.getState().isConnectedToInternetIntervalSt);
       store.getState().setIsConnectedToInternetIntervalSt(null);
     }
-    killPeersChannel();
+    supabasePeers.killPeersChannel();
     const bgFlag = !store.getState().isInForegroundSt ? '?isInBackground=true' : '';
     await new Promise((resolve) => {
       setTimeout(() => {
@@ -110,13 +110,6 @@ const handleUserDevices = async (userBefore, userNow, eventType, userNameDevice,
     const appSelected = store.getState().rokuAppsSt.find(el => el.rokuId === rokuAppsSelectedRokuId);
     if (appSelected) {
       Statusbar.updateAppSelected(appSelected.label);
-    }
-  };
-
-  const killPeersChannel = () => {
-    if (store.getState().supabasePeersSt) {
-      supabasePeers.removeChannel(store.getState().supabasePeersSt);
-      store.getState().setSupabasePeersSt(null);
     }
   };
 
@@ -203,12 +196,16 @@ const handleUserDevices = async (userBefore, userNow, eventType, userNameDevice,
   }
 
   const presenceDateChange = async () => {
-    // a user returned to presence
+    // Triggered when `supabasePeers.js` updates a user's `userDevices.date` on presence join/sync.
     console.log('presenceDate changed from ' + userBefore.date.slice(11, 19) + ' to ' + userNow.date.slice(11, 19) + ' for ' + userNow.id + ' the leader should be ' + expectedLeader);
     consoleText('true', 'presenceDate');
-    updateLeader();
     if (userNow.id === userNameDevice) {
-      if (expectedLeader === userNameDevice && store.getState().isConnectedToNokySt) {
+      // Leadership transitions are owned by `handleLeaderChange` (via the `selections`
+      // channel). Only start Roku here when reloading/returning as the *already-elected*
+      // leader (so `selections.leader` will not change), and skip if `supabasePeers`
+      // already claimed leadership on this same sync pass (`selections` may arrive first).
+      const handledByLeaderClaim = supabasePeers.consumePendingLeaderClaimDate?.(userNow.date);
+      if (!handledByLeaderClaim && userNameDevice && leader === userNameDevice && expectedLeader === userNameDevice && store.getState().isConnectedToNokySt) {
         roku.activatePlayStateListener();
         await roku.updateDataInSelections();
       }
@@ -219,6 +216,11 @@ const handleUserDevices = async (userBefore, userNow, eventType, userNameDevice,
     console.log('isInForeground changed from ' + userBefore.isInForeground + ' to ' + userNow.isInForeground + ' for ' + userNow.id + ', the leader should be ' + expectedLeader);
     if (userNow.isInForeground && (!userNow.isInPresence || store.getState().restartOnResume)) {
       await restart();
+    } else if (!userNow.isInPresence && !userNow.isInForeground) {
+      // Ignore offline presence-loss drift repairs written by `supabasePeers.js`
+      // (`isInPresence: false, isInForeground: false`) so they do not emit
+      // duplicate `selections.leader` writes or redundant Roku queries.
+      return;
     } else {
       handleText('isInForeground');
       if (expectedLeader === userNameDevice && leader !== userNameDevice) {
@@ -266,27 +268,12 @@ const handleUserDevices = async (userBefore, userNow, eventType, userNameDevice,
     }
   };
 
-  const isInPresenceChange = async () => {
-    // a user left presence
-    // if (!userNow.isInPresence) {
-    //   localStorage.setItem('isInPresence', userNow.triggerUser);
-    // }
-    // console.log('isInPresence changed from ' + userBefore.isInPresence + ' to ' + userNow.isInPresence + ' for ' + userNow.id + ' the leader should be ' + expectedLeader);
-    // handleText('isInPresence');
-    // updateLeader();
-    // if (userNameDevice === leader && store.getState().isConnectedToNokySt) {
-    //   await roku.updateDataInSelections();
-    // }
-  };
-
   if (userNow.isConnectedToInternet !== userBefore.isConnectedToInternet) {
     await isConnectedToInternetChange(userBefore, userNow, userNameDevice);
   } else if (userNow.initDate !== userBefore.initDate) {
     await initDateChange(userBefore, userNow, userNameDevice);
   } else if (userNow.date !== userBefore.date) {
     await presenceDateChange(userBefore, userNow, userNameDevice);
-  } else if (userNow.isInPresence !== userBefore.isInPresence) {
-    await isInPresenceChange(userBefore, userNow, userNameDevice);
   } else if (userNow.wifiName !== userBefore.wifiName) {
     await wifiNameChange(userBefore, userNow, userNameDevice);
   } else if (userNow.networkType !== userBefore.networkType) {

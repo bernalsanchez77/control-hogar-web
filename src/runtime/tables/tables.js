@@ -10,7 +10,7 @@ import handleCableChannels from './modules/cableChannelsHandler';
 import handleArrows from './modules/arrowsHandler';
 import handleLevels from './modules/levelsHandler';
 import handleSearch from './modules/searchHandler';
-// import { handleLeaderChange } from './leaderHandler';
+import { handleLeaderChange } from './modules/leaderHandler';
 
 class Tables {
   constructor() {
@@ -76,13 +76,30 @@ class Tables {
         await this.handleChange(handleSearch, oldItem, newItem, eventType);
         break;
       case 'leader':
-        // await handleLeaderChange(oldItem, newItem, eventType, this.userNameDevice, leader);
+        // Lazily initialize `this.userNameDevice` in case `selections` arrives
+        // before `onUserDevicesTableChange` or `verifyUser` has run.
+        if (!this.userNameDevice) {
+          this.userNameDevice = store.getState().userNameDevicesSt;
+        }
+        await handleLeaderChange(oldItem, newItem, eventType, this.userNameDevice);
         break;
       default:
         break;
     }
   }
 
+  /**
+   * Decides whether this client is allowed to execute `fn.external(...)`
+   * (Roku/IFTTT hardware commands) for a Realtime table update.
+   *
+   * - Leader mode (`skipLeaderSt === false`): checks client role
+   *   (`this.userNameDevice === leader`) regardless of `triggerUser`, so the
+   *   elected leader executes commands triggered by any user while non-leaders
+   *   only mirror state locally via `fn.internal(...)`. Both IDs must be truthy
+   *   so empty/missing state (`'' === ''`) never grants external access.
+   * - Dev bypass (`skipLeaderSt === true`, current default): executes only
+   *   changes triggered by this client itself.
+   */
   verifyUser(triggerUser) {
     if (!this.userNameDevice) {
       this.userNameDevice = store.getState().userNameDevicesSt;
@@ -93,7 +110,7 @@ class Tables {
         return true;
       }
     } else {
-      if (this.userNameDevice === leader) {
+      if (this.userNameDevice && leader && this.userNameDevice === leader) {
         return true;
       }
     }

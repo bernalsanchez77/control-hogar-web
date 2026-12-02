@@ -4,10 +4,36 @@ import { store } from '../../store/store';
 import timeSync from '../../utils/timeSync';
 import utils from '../../utils/utils';
 
+/**
+ * Manages the Supabase Presence ('peers') channel, repairs userDevices drift,
+ * and elects/persists the active leader in `selections` (`table: 'leader'`).
+ *
+ * Only the client that computes itself as `expectedLeader` performs drift
+ * repairs and leader writes during a debounced `sync` pass.
+ */
 class PeersChannel {
   constructor() {
     this.reconnectTimeout = null;
     this.syncTimeout = null;
+    // Records our presence timestamp when a `sync` pass writes BOTH our own
+    // `userDevices.date` and `selections.leader` concurrently. Used to stop
+    // `presenceDateChange` from starting Roku a second time if the `selections`
+    // Realtime event arrives before `userDevices` Realtime.
+    this.pendingLeaderClaimDate = null;
+  }
+
+  /**
+   * Consumes the pending leader-claim timestamp if it matches `date` (ignoring
+   * timezone suffixes like `+00:00` or `Z` added by Postgres). Returns true at
+   * most once so subsequent presence updates are unaffected.
+   */
+  consumePendingLeaderClaimDate(date) {
+    if (!this.pendingLeaderClaimDate || !date) return false;
+    if (String(date).slice(0, 19) === String(this.pendingLeaderClaimDate).slice(0, 19)) {
+      this.pendingLeaderClaimDate = null;
+      return true;
+    }
+    return false;
   }
 
   getPeers() {
@@ -32,10 +58,27 @@ class PeersChannel {
     return Array.from(uniquePeersMap.values());
   }
 
+  /**
+   * Tears down the active peers channel and pending timers.
+   * Clears `supabasePeersSt` BEFORE `supabase.removeChannel(channel)` because
+   * removal synchronously/asynchronously emits `CLOSED`; checking
+   * `supabasePeersSt !== channel` in callbacks prevents intentional teardown
+   * (e.g. during `restart()`) from triggering a reconnect or dereferencing null.
+   */
   killPeersChannel() {
-    if (store.getState().supabasePeersSt) {
-      supabase.removeChannel(store.getState().supabasePeersSt);
+    if (this.syncTimeout) {
+      clearTimeout(this.syncTimeout);
+      this.syncTimeout = null;
+    }
+    if (this.reconnectTimeout) {
+      clearTimeout(this.reconnectTimeout);
+      this.reconnectTimeout = null;
+    }
+    this.pendingLeaderClaimDate = null;
+    const channel = store.getState().supabasePeersSt;
+    if (channel) {
       store.getState().setSupabasePeersSt(null);
+      supabase.removeChannel(channel);
     }
   }
   removeChannel(channel) {
@@ -43,24 +86,29 @@ class PeersChannel {
   }
 
   subscribeToPeersChannel() {
+    if (store.getState().isRestartingSt) return;
     if (store.getState().supabasePeersSt?.state === 'joining' || store.getState().supabasePeersSt?.state === 'joined') return;
-    store.getState().setSupabasePeersSt(supabase.channel('peers', {
+    // Capture this channel instance so async sync/status callbacks can ignore
+    // events from stale/replaced channels after teardown or reconnect.
+    const channel = supabase.channel('peers', {
       config: {
         presence: {
           key: store.getState().userNameDevicesSt, // identifying the user
         },
       },
-    }));
-    store.getState().supabasePeersSt.on('presence', { event: 'sync' }, () => {
+    });
+    store.getState().setSupabasePeersSt(channel);
+    channel.on('presence', { event: 'sync' }, () => {
       if (this.syncTimeout) {
         clearTimeout(this.syncTimeout);
       }
       this.syncTimeout = setTimeout(() => {
         this.syncTimeout = null;
+        if (store.getState().supabasePeersSt !== channel) return;
         let expectedLeader;
-        const tableLeader = store.getState().selectionsSt.find(el => el.table === 'leader').id;
+        const tableLeader = store.getState().selectionsSt.find(el => el.table === 'leader')?.id;
         const currentUser = store.getState().userNameDevicesSt;
-        let usersInPresence = this.getRealPeers(store.getState().supabasePeersSt.presenceState());
+        let usersInPresence = this.getRealPeers(channel.presenceState());
         store.getState().setPeersSt(usersInPresence);
         console.log('Users in presence:', usersInPresence);
         const tableLeaderIsInPresence = usersInPresence.some(user => user.id === tableLeader);
@@ -91,13 +139,16 @@ class PeersChannel {
         } else {
           expectedLeader = utils.getExpectedLeader(usersInTable, usersInPresence, tableLeader);
         }
-        if (expectedLeader === currentUser) {
+        // Require a truthy `currentUser` so an uninitialized user cannot match
+        // `expectedLeader === undefined` when no eligible row exists.
+        if (currentUser && expectedLeader === currentUser) {
           console.log('I am the expected leader, I update the table');
           newLeaderIsMe = true;
         } else {
           console.log('I am not the expected leader, I don\'t update the table');
         }
         if (newLeaderIsMe) {
+          let updatedSelfPresenceDate = null;
           if (usersToSetInPresenceFalse.length > 0 || usersToSetInPresenceTrue.length > 0) {
             usersToSetInPresenceFalse.forEach(user => {
               requests.updateTable({
@@ -117,6 +168,7 @@ class PeersChannel {
             usersToSetInPresenceTrue.forEach(user => {
               const presenceData = usersInPresence.find(u => u.id === user.id);
               if (user.id === currentUser) {
+                updatedSelfPresenceDate = presenceData.date;
                 requests.updateTable({
                   id: currentUser,
                   table: 'userDevices',
@@ -146,23 +198,26 @@ class PeersChannel {
                 });
               }
             });
+          }
+          // Always check and update `selections.leader` on the same `sync` pass
+          // as drift repair (not inside an `else`), so leader takeover is never
+          // skipped when departed/returning peers also need `userDevices` updates.
+          if (tableLeader === currentUser) {
+            console.log('Selected leader is correct.');
           } else {
-            console.log('No users to update in userDevices table, checking if selected leader is correct, and if not update correspoding table');
-            if (tableLeader === currentUser) {
-              console.log('Selected leader is correct.');
-            } else {
-              console.log(`Table leader (${tableLeader}) is incorrect. I am updating it to myself: ${currentUser}`);
-              requests.updateSelections({ table: 'leader', id: currentUser });
-            }
+            console.log(`Table leader (${tableLeader}) is incorrect. I am updating it to myself: ${currentUser}`);
+            this.pendingLeaderClaimDate = updatedSelfPresenceDate;
+            requests.updateSelections({ table: 'leader', id: currentUser });
           }
         }
       }, 500);
     })
       .subscribe(async (status) => {
+        if (store.getState().supabasePeersSt !== channel) return;
         switch (status) {
           case 'SUBSCRIBED':
             console.log(store.getState().userNameDevicesSt + ' subscribed at: ', timeSync.getSyncedIsoString());
-            await store.getState().supabasePeersSt.track({
+            await channel.track({
               id: store.getState().userNameDevicesSt,
               date: timeSync.getSyncedIsoString()
             });
@@ -170,19 +225,19 @@ class PeersChannel {
           case 'CHANNEL_ERROR':
           case 'TIMED_OUT':
           case 'CLOSED':
-            // if (this.reconnectTimeout) return;
-            // console.log(`Peers channel ${status}.`);
-
-            // supabase.removeChannel(this.peersChannel);
-            // this.peersChannel = {};
-
-            // if (store.getState().isConnectedToInternetSt) {
-            //   console.log('Attempting reconnect in 3s...');
-            //   this.reconnectTimeout = setTimeout(() => {
-            //     this.reconnectTimeout = null;
-            //     this.subscribeToPeersChannel();
-            //   }, 3000);
-            // }
+            console.log(`Peers channel ${status}.`);
+            // Tear down cleanly first, then schedule a single 3s retry only when
+            // online and not restarting (avoid blind reconnect loops offline).
+            this.killPeersChannel();
+            if (!store.getState().isRestartingSt && store.getState().isConnectedToInternetSt && !this.reconnectTimeout) {
+              console.log('Attempting reconnect in 3s...');
+              this.reconnectTimeout = setTimeout(() => {
+                this.reconnectTimeout = null;
+                if (!store.getState().isRestartingSt && store.getState().isConnectedToInternetSt) {
+                  this.subscribeToPeersChannel();
+                }
+              }, 3000);
+            }
             break;
           default:
             console.warn('Subscription status change:', status);
