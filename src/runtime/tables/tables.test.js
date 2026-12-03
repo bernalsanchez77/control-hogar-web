@@ -129,6 +129,95 @@ describe('Tables leader gate and leader change handling', () => {
     });
   });
 
+  describe('handleChange guards fn.external failures (S02-04)', () => {
+    const oldItem = { id: 'old' };
+    const newItem = { id: 'new', triggerUser: 'user-a' };
+    let errorSpy;
+
+    beforeEach(() => {
+      mockState.userNameDevicesSt = 'user-a';
+      mockState.selectionsSt = [{ table: 'leader', id: 'user-a' }];
+      errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      errorSpy.mockRestore();
+    });
+
+    test('async rejection: logs the error, still runs fn.internal once with the same args, and resolves', async () => {
+      const fn = { external: jest.fn().mockRejectedValue(new Error('roku down')), internal: jest.fn() };
+
+      await expect(tables.handleChange(fn, oldItem, newItem, 'UPDATE')).resolves.toBeUndefined();
+
+      expect(fn.internal).toHaveBeenCalledTimes(1);
+      expect(fn.internal).toHaveBeenCalledWith(oldItem, newItem, 'UPDATE');
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy.mock.calls[0].join(' ')).toContain('roku down');
+    });
+
+    test('synchronous throw: same outcome as an async rejection', async () => {
+      const fn = {
+        external: jest.fn(() => { throw new Error('sync failure'); }),
+        internal: jest.fn(),
+      };
+
+      await expect(tables.handleChange(fn, oldItem, newItem, 'UPDATE')).resolves.toBeUndefined();
+
+      expect(fn.internal).toHaveBeenCalledTimes(1);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy.mock.calls[0].join(' ')).toContain('sync failure');
+    });
+
+    test('non-Error rejection (string or undefined): logging does not throw and fn.internal still runs', async () => {
+      const stringFn = { external: jest.fn().mockRejectedValue('plain string failure'), internal: jest.fn() };
+      const undefinedFn = { external: jest.fn().mockRejectedValue(undefined), internal: jest.fn() };
+
+      await expect(tables.handleChange(stringFn, oldItem, newItem, 'UPDATE')).resolves.toBeUndefined();
+      await expect(tables.handleChange(undefinedFn, oldItem, newItem, 'UPDATE')).resolves.toBeUndefined();
+
+      expect(stringFn.internal).toHaveBeenCalledTimes(1);
+      expect(undefinedFn.internal).toHaveBeenCalledTimes(1);
+      expect(errorSpy).toHaveBeenCalledTimes(2);
+    });
+
+    test('success path is unchanged: external runs first, then internal, with no error log', async () => {
+      const calls = [];
+      const fn = {
+        external: jest.fn(async () => { calls.push('external'); }),
+        internal: jest.fn(() => { calls.push('internal'); }),
+      };
+
+      await tables.handleChange(fn, oldItem, newItem, 'UPDATE');
+
+      expect(calls).toEqual(['external', 'internal']);
+      expect(errorSpy).not.toHaveBeenCalled();
+    });
+
+    test('non-leader client in leader mode: fn.external is skipped, fn.internal runs, and nothing is logged', async () => {
+      mockState.userNameDevicesSt = 'user-b';
+      const fn = { external: jest.fn().mockRejectedValue(new Error('must not run')), internal: jest.fn() };
+
+      await tables.handleChange(fn, oldItem, newItem, 'UPDATE');
+
+      expect(fn.external).not.toHaveBeenCalled();
+      expect(fn.internal).toHaveBeenCalledTimes(1);
+      expect(errorSpy).not.toHaveBeenCalled();
+    });
+
+    test('skipLeaderSt true with a self-triggered change whose fn.external rejects: fn.internal still runs', async () => {
+      mockState.skipLeaderSt = true;
+      mockState.userNameDevicesSt = 'user-b';
+      const fn = { external: jest.fn().mockRejectedValue(new Error('ifttt down')), internal: jest.fn() };
+
+      await expect(
+        tables.handleChange(fn, oldItem, { id: 'new', triggerUser: 'user-b' }, 'UPDATE')
+      ).resolves.toBeUndefined();
+
+      expect(fn.external).toHaveBeenCalledTimes(1);
+      expect(fn.internal).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('onSelectionsTableChange case "leader" -> handleLeaderChange', () => {
     test('starts Roku polling and updates selections once when gaining leadership on Noky (even with cold userNameDevice)', async () => {
       mockState.userNameDevicesSt = 'user-a';

@@ -119,7 +119,13 @@ class Tables {
 
   async handleChange(fn, oldItem, newItem, eventType) {
     if (this.verifyUser(newItem.triggerUser)) {
-      await fn.external(oldItem, newItem, eventType);
+      try {
+        await fn.external(oldItem, newItem, eventType);
+      } catch (error) {
+        // Every client must mirror Realtime state locally; a failed hardware
+        // command (Roku/IFTTT) must never skip `fn.internal` and desync the UI.
+        console.error('handleChange: fn.external failed:', error?.message ?? error);
+      }
     }
     fn.internal(oldItem, newItem, eventType);
   }
