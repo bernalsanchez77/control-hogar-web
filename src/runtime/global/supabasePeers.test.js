@@ -82,7 +82,6 @@ describe('PeersChannel presence sync, leader write, and reconnect handling', () 
           id: 'user-a',
           date: '2026-11-24T10:00:00+00:00',
           isInPresence: true,
-          isConnectedToNoky: true,
           isInForeground: true,
           wifiName: 'Noky',
           networkType: 'wifi',
@@ -93,7 +92,6 @@ describe('PeersChannel presence sync, leader write, and reconnect handling', () 
           id: 'user-b',
           date: '2026-11-24T10:01:00+00:00',
           isInPresence: true,
-          isConnectedToNoky: true,
           isInForeground: true,
           wifiName: 'Noky',
           networkType: 'wifi',
@@ -104,7 +102,6 @@ describe('PeersChannel presence sync, leader write, and reconnect handling', () 
       isInForegroundSt: true,
       wifiNameSt: 'Noky',
       networkTypeSt: 'wifi',
-      isConnectedToNokySt: true,
       screenSelectedSt: 's1',
       isConnectedToInternetSt: true,
       isRestartingSt: false,
@@ -149,15 +146,16 @@ describe('PeersChannel presence sync, leader write, and reconnect handling', () 
     channel.syncCallback();
     jest.advanceTimersByTime(500);
 
-    expect(requests.updateTable).toHaveBeenCalledWith(
+    const updatePayload = requests.updateTable.mock.calls[0][0];
+    expect(updatePayload).toEqual(
       expect.objectContaining({
         id: 'user-a',
         table: 'userDevices',
         isInPresence: false,
-        isConnectedToNoky: false,
         wifiName: 'Noky',
       })
     );
+    expect('isConnectedToNoky' in updatePayload).toBe(false);
     expect(requests.updateSelections).toHaveBeenCalledTimes(1);
     expect(requests.updateSelections).toHaveBeenCalledWith({ table: 'leader', id: 'user-b' });
   });
@@ -307,11 +305,10 @@ describe('PeersChannel presence sync, leader write, and reconnect handling', () 
     expect(peersChannel.consumePendingLeaderClaimDate('2026-11-24T10:01:00+00:00')).toBe(false);
   });
 
-  test('peer-repaired reconnect with wifiName "Noky" and stale isConnectedToNoky: false restores isConnectedToNoky: true and preserves all other fields (AC-1, F-4)', () => {
+  test('peer-repaired reconnect with wifiName "Noky" preserves wifiName and omits isConnectedToNoky (AC-3)', () => {
     mockState.userDevicesSt[0] = {
       ...mockState.userDevicesSt[0],
       isInPresence: false,
-      isConnectedToNoky: false,
       isInForeground: true,
       wifiName: 'Noky',
       networkType: 'wifi',
@@ -332,28 +329,28 @@ describe('PeersChannel presence sync, leader write, and reconnect handling', () 
     channel.syncCallback();
     jest.advanceTimersByTime(500);
 
-    expect(requests.updateTable).toHaveBeenCalledWith({
+    const payload = requests.updateTable.mock.calls.find(c => c[0].id === 'user-a')[0];
+    expect(payload).toEqual({
       id: 'user-a',
       table: 'userDevices',
       date: '2026-11-24T10:02:00',
       isInForeground: true,
       wifiName: 'Noky',
       networkType: 'wifi',
-      isConnectedToNoky: true,
       isInPresence: true,
       screenSelected: 's2',
       isConnectedToInternet: true,
       initDate: '2026-11-24T09:00:00+00:00',
     });
+    expect('isConnectedToNoky' in payload).toBe(false);
   });
 
   test.each(['OtherWifi', null])(
-    'peer-repaired reconnect with non-Noky wifiName (%p) keeps isConnectedToNoky: false and preserves all other fields (AC-2, F-4)',
+    'peer-repaired reconnect with non-Noky wifiName (%p) preserves wifiName and omits isConnectedToNoky (AC-3)',
     (wifiName) => {
       mockState.userDevicesSt[0] = {
         ...mockState.userDevicesSt[0],
         isInPresence: false,
-        isConnectedToNoky: false,
         isInForeground: false,
         wifiName,
         networkType: 'cellular',
@@ -374,28 +371,28 @@ describe('PeersChannel presence sync, leader write, and reconnect handling', () 
       channel.syncCallback();
       jest.advanceTimersByTime(500);
 
-      expect(requests.updateTable).toHaveBeenCalledWith({
+      const payload = requests.updateTable.mock.calls.find(c => c[0].id === 'user-a')[0];
+      expect(payload).toEqual({
         id: 'user-a',
         table: 'userDevices',
         date: '2026-11-24T10:03:00',
         isInForeground: false,
         wifiName,
         networkType: 'cellular',
-        isConnectedToNoky: false,
         isInPresence: true,
         screenSelected: 's3',
         isConnectedToInternet: true,
         initDate: '2026-11-24T09:00:00+00:00',
       });
+      expect('isConnectedToNoky' in payload).toBe(false);
     }
   );
 
-  test('self-repair uses store.getState().isConnectedToNokySt even when it differs from the row wifiName and stale isConnectedToNoky (AC-4)', () => {
-    mockState.isConnectedToNokySt = false;
+  test('self-repair writes wifiName from wifiNameSt and omits isConnectedToNoky key (AC-3)', () => {
+    mockState.wifiNameSt = 'Cometa';
     mockState.userDevicesSt[1] = {
       ...mockState.userDevicesSt[1],
       isInPresence: false,
-      isConnectedToNoky: true,
       wifiName: 'Noky',
     };
 
@@ -404,13 +401,51 @@ describe('PeersChannel presence sync, leader write, and reconnect handling', () 
     channel.syncCallback();
     jest.advanceTimersByTime(500);
 
-    expect(requests.updateTable).toHaveBeenCalledWith(
+    const payload = requests.updateTable.mock.calls.find(c => c[0].id === 'user-b')[0];
+    expect(payload).toEqual(
       expect.objectContaining({
         id: 'user-b',
         table: 'userDevices',
         isInPresence: true,
-        isConnectedToNoky: false,
+        wifiName: 'Cometa',
       })
     );
+    expect('isConnectedToNoky' in payload).toBe(false);
+  });
+
+  test('absent row with legacy isConnectedToNoky: true (and isInPresence: false, isInForeground: false) triggers zero updateTable writes (F-4)', () => {
+    mockState.userDevicesSt[0] = {
+      ...mockState.userDevicesSt[0],
+      isInPresence: false,
+      isInForeground: false,
+      isConnectedToNoky: true,
+    };
+
+    peersChannel.subscribeToPeersChannel();
+    const channel = createdChannels[0];
+    channel.syncCallback();
+    jest.advanceTimersByTime(500);
+
+    expect(requests.updateTable).not.toHaveBeenCalled();
+  });
+
+  test('trackPeers(date) tracks wifiName from wifiNameSt and omits isConnectedToNoky (F-2)', async () => {
+    const activeChannel = createMockChannel({});
+    mockState.supabasePeersSt = activeChannel;
+    mockState.wifiNameSt = 'Noky';
+
+    await peersChannel.trackPeers('2026-12-07T10:00:00');
+
+    expect(activeChannel.track).toHaveBeenCalledTimes(1);
+    const tracked = activeChannel.track.mock.calls[0][0];
+    expect(tracked).toEqual({
+      id: 'user-b',
+      date: '2026-12-07T10:00:00',
+      wifiName: 'Noky',
+      isInForeground: true,
+      isLeader: false,
+      updatedAt: '2026-11-24T10:01:00',
+    });
+    expect('isConnectedToNoky' in tracked).toBe(false);
   });
 });

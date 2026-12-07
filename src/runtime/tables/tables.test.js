@@ -13,6 +13,23 @@ jest.mock('../global/roku', () => ({
     activatePlayStateListener: jest.fn(),
     stopPlayStateListener: jest.fn(),
     updateDataInSelections: jest.fn(),
+    getPlayState: jest.fn(),
+    updatePlayStateInSelections: jest.fn(),
+  },
+}));
+
+jest.mock('../global/runtimeRequests', () => ({
+  __esModule: true,
+  default: {
+    fetchRoku: jest.fn(),
+    sendIfttt: jest.fn(),
+  },
+}));
+
+jest.mock('../global/statusbar', () => ({
+  __esModule: true,
+  default: {
+    updatePlayState: jest.fn(),
   },
 }));
 
@@ -30,7 +47,11 @@ jest.mock('./modules/searchHandler', () => ({ __esModule: true, default: { exter
 
 import { store } from '../../store/store';
 import roku from '../global/roku';
+import requests from '../global/runtimeRequests';
 import tables from './tables';
+
+const realArrowsHandler = jest.requireActual('./modules/arrowsHandler').default;
+const realToolbarHandler = jest.requireActual('./modules/toolbarHandler').default;
 
 describe('Tables leader gate and leader change handling', () => {
   let mockState;
@@ -40,7 +61,7 @@ describe('Tables leader gate and leader change handling', () => {
     mockState = {
       userNameDevicesSt: 'user-a',
       skipLeaderSt: false,
-      isConnectedToNokySt: true,
+      wifiNameSt: 'Noky',
       selectionsSt: [{ table: 'leader', id: 'user-a' }],
     };
     store.getState.mockImplementation(() => mockState);
@@ -48,6 +69,10 @@ describe('Tables leader gate and leader change handling', () => {
     roku.activatePlayStateListener.mockImplementation(() => {});
     roku.stopPlayStateListener.mockImplementation(() => {});
     roku.updateDataInSelections.mockResolvedValue(undefined);
+    roku.getPlayState.mockResolvedValue('pause');
+    roku.updatePlayStateInSelections.mockResolvedValue(undefined);
+    requests.fetchRoku.mockResolvedValue(undefined);
+    requests.sendIfttt.mockResolvedValue(undefined);
   });
 
   describe('verifyUser() and handleChange() in leader mode (skipLeaderSt === false)', () => {
@@ -221,7 +246,7 @@ describe('Tables leader gate and leader change handling', () => {
   describe('onSelectionsTableChange case "leader" -> handleLeaderChange', () => {
     test('starts Roku polling and updates selections once when gaining leadership on Noky (even with cold userNameDevice)', async () => {
       mockState.userNameDevicesSt = 'user-a';
-      mockState.isConnectedToNokySt = true;
+      mockState.wifiNameSt = 'Noky';
 
       await tables.onSelectionsTableChange(
         { table: 'leader', id: 'user-b' },
@@ -236,7 +261,7 @@ describe('Tables leader gate and leader change handling', () => {
 
     test('does not start Roku polling when gaining leadership off Noky and stops active interval', async () => {
       mockState.userNameDevicesSt = 'user-a';
-      mockState.isConnectedToNokySt = false;
+      mockState.wifiNameSt = 'Cometa';
       roku.playStateInterval = 123;
 
       await tables.onSelectionsTableChange(
@@ -252,7 +277,7 @@ describe('Tables leader gate and leader change handling', () => {
 
     test('stops Roku polling once when losing leadership while playStateInterval is active', async () => {
       mockState.userNameDevicesSt = 'user-a';
-      mockState.isConnectedToNokySt = true;
+      mockState.wifiNameSt = 'Noky';
       roku.playStateInterval = 456;
 
       await tables.onSelectionsTableChange(
@@ -268,7 +293,7 @@ describe('Tables leader gate and leader change handling', () => {
 
     test('is a no-op when leader id has not changed', async () => {
       mockState.userNameDevicesSt = 'user-a';
-      mockState.isConnectedToNokySt = true;
+      mockState.wifiNameSt = 'Noky';
       roku.playStateInterval = 789;
 
       await tables.onSelectionsTableChange(
@@ -284,7 +309,7 @@ describe('Tables leader gate and leader change handling', () => {
 
     test('does not start Roku polling when userNameDevicesSt and new leader id are both empty', async () => {
       mockState.userNameDevicesSt = '';
-      mockState.isConnectedToNokySt = true;
+      mockState.wifiNameSt = 'Noky';
 
       await tables.onSelectionsTableChange(
         { table: 'leader', id: 'user-a' },
@@ -294,6 +319,43 @@ describe('Tables leader gate and leader change handling', () => {
 
       expect(roku.activatePlayStateListener).not.toHaveBeenCalled();
       expect(roku.updateDataInSelections).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('arrowsHandler and toolbarHandler wifiNameSt === "Noky" gating (AC-4)', () => {
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    test('arrowsHandler select timer calls roku.updatePlayStateInSelections when wifiNameSt === "Noky" and skips when off Noky', async () => {
+      jest.useFakeTimers();
+
+      mockState.wifiNameSt = 'Noky';
+      await realArrowsHandler.external({}, { table: 'select' }, 'UPDATE');
+      jest.advanceTimersByTime(2000);
+      expect(requests.fetchRoku).toHaveBeenCalledWith({ key: 'keypress', value: 'Select' });
+      expect(roku.updatePlayStateInSelections).toHaveBeenCalledTimes(1);
+
+      roku.updatePlayStateInSelections.mockClear();
+      mockState.wifiNameSt = 'Cometa';
+      await realArrowsHandler.external({}, { table: 'select' }, 'UPDATE');
+      jest.advanceTimersByTime(2000);
+      expect(requests.sendIfttt).toHaveBeenCalledWith({ device: 'rokuSala', key: 'command', value: 'select' });
+      expect(roku.updatePlayStateInSelections).not.toHaveBeenCalled();
+    });
+
+    test('toolbarHandler playState queries Roku when wifiNameSt === "Noky" and uses IFTTT when off Noky', async () => {
+      mockState.wifiNameSt = 'Noky';
+      await realToolbarHandler.external({}, { table: 'playState', id: 'play' }, 'UPDATE');
+      expect(roku.getPlayState).toHaveBeenCalledWith('state');
+      expect(requests.fetchRoku).toHaveBeenCalledWith({ key: 'keypress', value: 'Play' });
+      expect(requests.sendIfttt).not.toHaveBeenCalled();
+
+      jest.clearAllMocks();
+      mockState.wifiNameSt = '';
+      await realToolbarHandler.external({}, { table: 'playState', id: 'play' }, 'UPDATE');
+      expect(roku.getPlayState).not.toHaveBeenCalled();
+      expect(requests.sendIfttt).toHaveBeenCalledWith({ device: 'rokuSala', key: 'command', value: 'play' });
     });
   });
 });

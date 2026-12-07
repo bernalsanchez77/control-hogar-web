@@ -37,16 +37,6 @@ const handleUserDevices = async (userBefore, userNow, eventType, userNameDevice,
         'other': ' is not in presence anymore',
       },
     },
-    'isConnectedToNoky': {
-      'true': {
-        'me': 'I am connected to Noky now',
-        'other': ' is connected to Noky now',
-      },
-      'false': {
-        'me': 'I am not connected to Noky anymore',
-        'other': ' is not connected to Noky anymore',
-      },
-    },
     'wifiName': {
       'true': {
         'me': 'I am connected to ' + userNow.wifiName,
@@ -205,7 +195,7 @@ const handleUserDevices = async (userBefore, userNow, eventType, userNameDevice,
       // leader (so `selections.leader` will not change), and skip if `supabasePeers`
       // already claimed leadership on this same sync pass (`selections` may arrive first).
       const handledByLeaderClaim = supabasePeers.consumePendingLeaderClaimDate?.(userNow.date);
-      if (!handledByLeaderClaim && userNameDevice && leader === userNameDevice && expectedLeader === userNameDevice && store.getState().isConnectedToNokySt) {
+      if (!handledByLeaderClaim && userNameDevice && leader === userNameDevice && expectedLeader === userNameDevice && store.getState().wifiNameSt === 'Noky') {
         roku.activatePlayStateListener();
         await roku.updateDataInSelections();
       }
@@ -228,7 +218,7 @@ const handleUserDevices = async (userBefore, userNow, eventType, userNameDevice,
         localStorage.setItem('leaderfixed', userNameDevice);
         requests.updateSelections({ table: 'leader', id: userNameDevice });
       }
-      if (userNameDevice === leader && store.getState().isConnectedToNokySt) {
+      if (userNameDevice === leader && store.getState().wifiNameSt === 'Noky') {
         await roku.updateDataInSelections();
       }
     }

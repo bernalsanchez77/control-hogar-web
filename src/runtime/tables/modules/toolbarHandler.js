@@ -5,7 +5,7 @@ import Statusbar from '../../global/statusbar';
 
 const external = async (oldItem, newItem, eventType) => {
     if (newItem.table === 'playState') {
-        if (store.getState().isConnectedToNokySt) {
+        if (store.getState().wifiNameSt === 'Noky') {
             const rokuPlayState = await roku.getPlayState('state');
             if (rokuPlayState && rokuPlayState !== newItem.id) {
                 const rokuValue = newItem.id.charAt(0).toUpperCase() + newItem.id.slice(1);

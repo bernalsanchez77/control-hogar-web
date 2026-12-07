@@ -11,7 +11,7 @@ const external = async (oldItem, newItem, eventType) => {
     }
     if (newItem.table === 'select') {
         setTimeout(async () => {
-            if (store.getState().isConnectedToNokySt) {
+            if (store.getState().wifiNameSt === 'Noky') {
                 roku.updatePlayStateInSelections();
             }
         }, 2000);

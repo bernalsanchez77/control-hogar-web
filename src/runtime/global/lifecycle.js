@@ -10,7 +10,6 @@ class Lifecycle {
             table: 'userDevices',
             date: store.getState().userDevicesSt.find(el => el.id === store.getState().userNameDevicesSt).date,
             isInForeground: store.getState().isInForegroundSt,
-            isConnectedToNoky: store.getState().isConnectedToNokySt,
             wifiName: store.getState().wifiNameSt,
             networkType: store.getState().networkTypeSt,
             isInPresence: store.getState().isInPresenceSt,
@@ -34,7 +33,6 @@ class Lifecycle {
         const networkType = isAppSt ? await BackgroundService.getNetworkType() : '';
         store.getState().setWifiNameSt(isPcSt ? localStorage.getItem('wifi-name') : wifiName);
         store.getState().setNetworkTypeSt(isPcSt ? localStorage.getItem('network-type') : networkType);
-        store.getState().setIsConnectedToNokySt(isPcSt ? localStorage.getItem('wifi-name') === 'Noky' && localStorage.getItem('network-type') === 'wifi' : wifiName === 'Noky' && networkType === 'wifi');
         store.getState().setIsConnectedToInternetSt(isConnectedToInternet);
     };
 
@@ -102,7 +100,6 @@ class Lifecycle {
             store.getState().setWifiNameSt(wifiName);
             store.getState().setNetworkTypeSt(networkType);
             store.getState().setIsConnectedToInternetSt(false);
-            store.getState().setIsConnectedToNokySt(false);
             store.getState().setIsConnectedToInternetIntervalSt(setInterval(async () => {
                 const isConnectedToInternet = await utils.getIsConnectedToInternet();
                 if (isConnectedToInternet) {
@@ -112,7 +109,6 @@ class Lifecycle {
                         table: 'userDevices',
                         date: store.getState().userDevicesSt.find(el => el.id === store.getState().userNameDevicesSt).date,
                         isInForeground: store.getState().isInForegroundSt,
-                        isConnectedToNoky: store.getState().isConnectedToNokySt,
                         wifiName: store.getState().wifiNameSt,
                         networkType: store.getState().networkTypeSt,
                         isInPresence: store.getState().isInPresenceSt,

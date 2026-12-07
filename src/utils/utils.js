@@ -242,7 +242,7 @@ class Utils {
    * 1. Empty `usersInTable` (after exclusion) -> `undefined` (no valid leader).
    * 2. Empty `usersInPresence` -> newest row in `usersInTable` (last connected fallback).
    * 3. Single user in presence -> that user if present in `usersInTable`, else newest row.
-   * 4. Multiple users in presence -> newest `isConnectedToNoky` + present -> newest present -> newest row.
+   * 4. Multiple users in presence -> newest `wifiName === 'Noky'` + present -> newest present -> newest row.
    */
   getExpectedLeader(usersInTable, usersInPresence, leftUser = null) {
     // users without leftUser
@@ -272,9 +272,10 @@ class Utils {
       return usersInTableSortedByDate[0].id;
     }
 
-    // prefer newest user in presence and connected to Noky
+    // Prefer the newest present user on the home `Noky` Wi-Fi so direct local Roku
+    // commands are preferred over IFTTT fallback.
     const leaderInPresenceAndConnectedToNoky = usersInTableSortedByDate.find(
-      user => user.isConnectedToNoky && presenceIds.has(user.id)
+      user => user.wifiName === 'Noky' && presenceIds.has(user.id)
     );
     if (leaderInPresenceAndConnectedToNoky) {
       return leaderInPresenceAndConnectedToNoky.id;

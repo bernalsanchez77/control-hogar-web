@@ -21,7 +21,7 @@ class Roku {
    */
   async getPlayState(data) {
     // Roku is only reachable over the local Wi-Fi; skip the request elsewhere.
-    if (store.getState().isConnectedToNokySt) {
+    if (store.getState().wifiNameSt === 'Noky') {
       try {
         const playState = await requests.getRokuData('media-player');
         const player = playState?.status === 200 ? playState.data?.player : null;

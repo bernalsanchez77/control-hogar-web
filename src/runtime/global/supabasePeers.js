@@ -117,7 +117,7 @@ class PeersChannel {
         let newLeaderIsMe = false;
         const usersToSetInPresenceFalse = usersInTable.filter(user =>
           !usersInPresence.some(userInPresence => (userInPresence.id) === user.id) &&
-          (user.isInPresence === true || user.isConnectedToNoky === true || user.isInForeground === true)
+          (user.isInPresence === true || user.isInForeground === true)
         );
         const usersToSetInPresenceTrue = usersInTable.filter(user => {
           const presenceData = usersInPresence.find(up => up.id === user.id);
@@ -151,6 +151,9 @@ class PeersChannel {
           let updatedSelfPresenceDate = null;
           if (usersToSetInPresenceFalse.length > 0 || usersToSetInPresenceTrue.length > 0) {
             usersToSetInPresenceFalse.forEach(user => {
+              // Preserve `wifiName` when marking a peer absent; `getExpectedLeader()`
+              // already requires presence membership when peers are online, so an
+              // offline `Noky` row is never elected over present users.
               requests.updateTable({
                 id: user.id,
                 table: 'userDevices',
@@ -158,7 +161,6 @@ class PeersChannel {
                 isInForeground: false,
                 wifiName: user.wifiName,
                 networkType: user.networkType,
-                isConnectedToNoky: false,
                 isInPresence: false,
                 screenSelected: user.screenSelected,
                 isConnectedToInternet: true,
@@ -176,7 +178,6 @@ class PeersChannel {
                   isInForeground: store.getState().isInForegroundSt,
                   wifiName: store.getState().wifiNameSt,
                   networkType: store.getState().networkTypeSt,
-                  isConnectedToNoky: store.getState().isConnectedToNokySt,
                   isInPresence: true,
                   screenSelected: store.getState().screenSelectedSt,
                   isConnectedToInternet: true,
@@ -190,10 +191,6 @@ class PeersChannel {
                   isInForeground: user.isInForeground,
                   wifiName: user.wifiName,
                   networkType: user.networkType,
-                  // `usersToSetInPresenceFalse` clears `isConnectedToNoky` to `false` while
-                  // preserving `wifiName`, so peer-repairing a returning user must re-derive
-                  // `isConnectedToNoky` from `user.wifiName` instead of copying the stale `false`.
-                  isConnectedToNoky: user.wifiName === 'Noky',
                   isInPresence: true,
                   screenSelected: user.screenSelected,
                   isConnectedToInternet: true,
@@ -253,7 +250,7 @@ class PeersChannel {
       await store.getState().supabasePeersSt.track({
         id: store.getState().userNameDevicesSt,
         date,
-        isConnectedToNoky: store.getState().isConnectedToNokySt,
+        wifiName: store.getState().wifiNameSt,
         isInForeground: store.getState().isInForegroundSt,
         isLeader: store.getState().selectionsSt.find(el => el.table === 'leader')?.id === store.getState().userNameDevicesSt,
         updatedAt: timeSync.getSyncedIsoString()

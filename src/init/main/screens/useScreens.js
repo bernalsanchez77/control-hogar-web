@@ -6,7 +6,6 @@ import requests from '../../global/initRequests';
 export function useScreens() {
     // 1. Store / Global State
     const isInForegroundSt = store(v => v.isInForegroundSt);
-    const isConnectedToNokySt = store(v => v.isConnectedToNokySt);
     const wifiNameSt = store(v => v.wifiNameSt);
     const networkTypeSt = store(v => v.networkTypeSt);
     const userTypeSt = store(v => v.userTypeSt);
@@ -33,7 +32,6 @@ export function useScreens() {
                 table: 'userDevices',
                 date: userDevicesSt.find(el => el.id === userNameDevicesSt).date,
                 isInForeground: isInForegroundSt,
-                isConnectedToNoky: isConnectedToNokySt,
                 wifiName: wifiNameSt,
                 isInPresence: true,
                 networkType: networkTypeSt,
@@ -42,7 +40,7 @@ export function useScreens() {
                 initDate: userDevicesSt.find(el => el.id === userNameDevicesSt).date,
             });
         }
-    }, [screenSelectedSt, setScreenSelectedSt, isInForegroundSt, isConnectedToNokySt, userDevicesSt, userNameDevicesSt, wifiNameSt, networkTypeSt]);
+    }, [screenSelectedSt, setScreenSelectedSt, isInForegroundSt, userDevicesSt, userNameDevicesSt, wifiNameSt, networkTypeSt]);
 
     // 4. Return
     return {

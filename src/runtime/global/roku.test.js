@@ -39,7 +39,7 @@ describe('Roku polling and selection-sync hardening', () => {
   beforeEach(() => {
     jest.useFakeTimers();
     mockState = {
-      isConnectedToNokySt: true,
+      wifiNameSt: 'Noky',
       simulatePlayStateSt: false,
       selectionsSt: [],
       youtubeVideosSt: [],
@@ -230,8 +230,10 @@ describe('Roku polling and selection-sync hardening', () => {
 
   describe('getPlayState / getActiveApp guards (AC-5)', () => {
     test('getPlayState returns null without calling Roku when not on Noky Wi-Fi', async () => {
-      mockState.isConnectedToNokySt = false;
+      mockState.wifiNameSt = 'Cometa';
+      await expect(roku.getPlayState('state')).resolves.toBeNull();
 
+      mockState.wifiNameSt = '';
       await expect(roku.getPlayState('state')).resolves.toBeNull();
 
       expect(requests.getRokuData).not.toHaveBeenCalled();

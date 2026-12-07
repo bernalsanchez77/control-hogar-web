@@ -173,7 +173,6 @@ export function useLoad() {
             table: 'userDevices',
             date: store.getState().userDevicesSt.find(el => el.id === store.getState().userNameDevicesSt)?.date,
             isInForeground: store.getState().isInForegroundSt,
-            isConnectedToNoky: store.getState().isConnectedToNokySt,
             isInPresence: true,
             wifiName: store.getState().wifiNameSt,
             networkType: store.getState().networkTypeSt,

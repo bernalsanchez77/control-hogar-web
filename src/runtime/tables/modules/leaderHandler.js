@@ -9,7 +9,7 @@ import Roku from '../../global/roku';
  */
 export const handleLeaderChange = async (oldItem, newItem, eventType, userNameDevice) => {
     if (newItem?.id !== oldItem?.id) {
-        if (userNameDevice && store.getState().isConnectedToNokySt && newItem?.id === userNameDevice) {
+        if (userNameDevice && store.getState().wifiNameSt === 'Noky' && newItem?.id === userNameDevice) {
             Roku.activatePlayStateListener();
             await Roku.updateDataInSelections();
         } else {

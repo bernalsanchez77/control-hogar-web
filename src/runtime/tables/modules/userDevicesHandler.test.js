@@ -79,9 +79,9 @@ describe('handleUserDevices presenceDateChange and restart coordination', () => 
   beforeEach(() => {
     jest.useFakeTimers();
     mockState = {
-      userDevicesSt: [{ id: 'user-a', date: '2026-11-24T10:00:00Z', isConnectedToNoky: true, isInPresence: true }],
+      userDevicesSt: [{ id: 'user-a', date: '2026-11-24T10:00:00Z', wifiName: 'Noky', isInPresence: true }],
       peersSt: [{ id: 'user-a', date: '2026-11-24T10:00:00Z' }],
-      isConnectedToNokySt: true,
+      wifiNameSt: 'Noky',
       isRestartingSt: false,
       isInForegroundSt: true,
       isConnectedToInternetIntervalSt: null,
@@ -221,5 +221,42 @@ describe('handleUserDevices presenceDateChange and restart coordination', () => 
 
     jest.advanceTimersByTime(2000);
     await restartPromise;
+  });
+
+  test('when wifiNameSt is not "Noky", presenceDateChange as already-elected leader does not start Roku (AC-4)', async () => {
+    mockState.wifiNameSt = 'Cometa';
+    const userBefore = { id: 'user-a', isConnectedToInternet: true, initDate: '2026-11-24T09:00:00Z', date: '2026-11-24T09:00:00Z' };
+    const userNow = { id: 'user-a', isConnectedToInternet: true, initDate: '2026-11-24T09:00:00Z', date: '2026-11-24T10:00:00Z' };
+
+    await handleUserDevices(userBefore, userNow, 'UPDATE', 'user-a', 'user-a');
+
+    expect(roku.activatePlayStateListener).not.toHaveBeenCalled();
+    expect(roku.updateDataInSelections).not.toHaveBeenCalled();
+  });
+
+  test('isInForegroundChange as current leader while in presence queries Roku when wifiNameSt === "Noky" and skips when off Noky (AC-4, m2)', async () => {
+    const userBefore = {
+      id: 'user-a',
+      isConnectedToInternet: true,
+      initDate: '2026-11-24T09:00:00Z',
+      date: '2026-11-24T09:00:00Z',
+      wifiName: 'Noky',
+      networkType: 'wifi',
+      isInPresence: true,
+      isInForeground: false,
+    };
+    const userNow = {
+      ...userBefore,
+      isInForeground: true,
+    };
+
+    mockState.wifiNameSt = 'Noky';
+    await handleUserDevices(userBefore, userNow, 'UPDATE', 'user-a', 'user-a');
+    expect(roku.updateDataInSelections).toHaveBeenCalledTimes(1);
+
+    roku.updateDataInSelections.mockClear();
+    mockState.wifiNameSt = 'Cometa';
+    await handleUserDevices(userBefore, userNow, 'UPDATE', 'user-a', 'user-a');
+    expect(roku.updateDataInSelections).not.toHaveBeenCalled();
   });
 });
