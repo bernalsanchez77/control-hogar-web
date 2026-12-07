@@ -150,7 +150,13 @@ describe('PeersChannel presence sync, leader write, and reconnect handling', () 
     jest.advanceTimersByTime(500);
 
     expect(requests.updateTable).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'user-a', table: 'userDevices', isInPresence: false })
+      expect.objectContaining({
+        id: 'user-a',
+        table: 'userDevices',
+        isInPresence: false,
+        isConnectedToNoky: false,
+        wifiName: 'Noky',
+      })
     );
     expect(requests.updateSelections).toHaveBeenCalledTimes(1);
     expect(requests.updateSelections).toHaveBeenCalledWith({ table: 'leader', id: 'user-b' });
@@ -299,5 +305,112 @@ describe('PeersChannel presence sync, leader write, and reconnect handling', () 
     expect(requests.updateSelections).toHaveBeenCalledWith({ table: 'leader', id: 'user-b' });
     expect(peersChannel.consumePendingLeaderClaimDate('2026-11-24T10:01:00+00:00')).toBe(true);
     expect(peersChannel.consumePendingLeaderClaimDate('2026-11-24T10:01:00+00:00')).toBe(false);
+  });
+
+  test('peer-repaired reconnect with wifiName "Noky" and stale isConnectedToNoky: false restores isConnectedToNoky: true and preserves all other fields (AC-1, F-4)', () => {
+    mockState.userDevicesSt[0] = {
+      ...mockState.userDevicesSt[0],
+      isInPresence: false,
+      isConnectedToNoky: false,
+      isInForeground: true,
+      wifiName: 'Noky',
+      networkType: 'wifi',
+      screenSelected: 's2',
+      initDate: '2026-11-24T09:00:00+00:00',
+    };
+    supabase.channel.mockImplementation(() => {
+      const ch = createMockChannel({
+        'user-a': [{ id: 'user-a', date: '2026-11-24T10:02:00' }],
+        'user-b': [{ id: 'user-b', date: '2026-11-24T10:01:00' }],
+      });
+      createdChannels.push(ch);
+      return ch;
+    });
+
+    peersChannel.subscribeToPeersChannel();
+    const channel = createdChannels[0];
+    channel.syncCallback();
+    jest.advanceTimersByTime(500);
+
+    expect(requests.updateTable).toHaveBeenCalledWith({
+      id: 'user-a',
+      table: 'userDevices',
+      date: '2026-11-24T10:02:00',
+      isInForeground: true,
+      wifiName: 'Noky',
+      networkType: 'wifi',
+      isConnectedToNoky: true,
+      isInPresence: true,
+      screenSelected: 's2',
+      isConnectedToInternet: true,
+      initDate: '2026-11-24T09:00:00+00:00',
+    });
+  });
+
+  test.each(['OtherWifi', null])(
+    'peer-repaired reconnect with non-Noky wifiName (%p) keeps isConnectedToNoky: false and preserves all other fields (AC-2, F-4)',
+    (wifiName) => {
+      mockState.userDevicesSt[0] = {
+        ...mockState.userDevicesSt[0],
+        isInPresence: false,
+        isConnectedToNoky: false,
+        isInForeground: false,
+        wifiName,
+        networkType: 'cellular',
+        screenSelected: 's3',
+        initDate: '2026-11-24T09:00:00+00:00',
+      };
+      supabase.channel.mockImplementation(() => {
+        const ch = createMockChannel({
+          'user-a': [{ id: 'user-a', date: '2026-11-24T10:03:00' }],
+          'user-b': [{ id: 'user-b', date: '2026-11-24T10:01:00' }],
+        });
+        createdChannels.push(ch);
+        return ch;
+      });
+
+      peersChannel.subscribeToPeersChannel();
+      const channel = createdChannels[0];
+      channel.syncCallback();
+      jest.advanceTimersByTime(500);
+
+      expect(requests.updateTable).toHaveBeenCalledWith({
+        id: 'user-a',
+        table: 'userDevices',
+        date: '2026-11-24T10:03:00',
+        isInForeground: false,
+        wifiName,
+        networkType: 'cellular',
+        isConnectedToNoky: false,
+        isInPresence: true,
+        screenSelected: 's3',
+        isConnectedToInternet: true,
+        initDate: '2026-11-24T09:00:00+00:00',
+      });
+    }
+  );
+
+  test('self-repair uses store.getState().isConnectedToNokySt even when it differs from the row wifiName and stale isConnectedToNoky (AC-4)', () => {
+    mockState.isConnectedToNokySt = false;
+    mockState.userDevicesSt[1] = {
+      ...mockState.userDevicesSt[1],
+      isInPresence: false,
+      isConnectedToNoky: true,
+      wifiName: 'Noky',
+    };
+
+    peersChannel.subscribeToPeersChannel();
+    const channel = createdChannels[0];
+    channel.syncCallback();
+    jest.advanceTimersByTime(500);
+
+    expect(requests.updateTable).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'user-b',
+        table: 'userDevices',
+        isInPresence: true,
+        isConnectedToNoky: false,
+      })
+    );
   });
 });

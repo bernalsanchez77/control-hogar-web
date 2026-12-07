@@ -190,7 +190,10 @@ class PeersChannel {
                   isInForeground: user.isInForeground,
                   wifiName: user.wifiName,
                   networkType: user.networkType,
-                  isConnectedToNoky: user.isConnectedToNoky,
+                  // `usersToSetInPresenceFalse` clears `isConnectedToNoky` to `false` while
+                  // preserving `wifiName`, so peer-repairing a returning user must re-derive
+                  // `isConnectedToNoky` from `user.wifiName` instead of copying the stale `false`.
+                  isConnectedToNoky: user.wifiName === 'Noky',
                   isInPresence: true,
                   screenSelected: user.screenSelected,
                   isConnectedToInternet: true,
