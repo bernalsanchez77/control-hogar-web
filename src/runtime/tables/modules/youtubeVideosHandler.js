@@ -4,8 +4,8 @@ import requests from '../../global/runtimeRequests';
 
 const external = async (oldItem, newItem, eventType) => {
     if (newItem.id) {
-        const rokuId = store.getState().rokuAppsSt.find(app => app.label === 'Youtube').rokuId;
-        if (!store.getState().simulatePlayStateSt) {
+        const rokuId = store.getState().rokuAppsSt.find(app => app.label === 'Youtube')?.rokuId;
+        if (rokuId && !store.getState().simulatePlayStateSt) {
             requests.fetchRoku({ key: 'launch', value: rokuId, params: { contentID: newItem.id } });
         }
         roku.activatePlayStateListener();
@@ -21,7 +21,10 @@ const external = async (oldItem, newItem, eventType) => {
 };
 
 const internal = (oldItem, newItem, eventType) => {
-    if (roku.playStateInterval) {
+    // `tables.handleChange` runs `internal` right after `external` on the leader too,
+    // so only stop polling when the YouTube selection is cleared (`!newItem?.id`);
+    // stopping unconditionally would kill the interval `external` just started.
+    if (!newItem?.id && roku.playStateInterval) {
         roku.stopPlayStateListener();
     }
 }

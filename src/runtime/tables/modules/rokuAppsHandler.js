@@ -3,14 +3,15 @@ import requests from '../../global/runtimeRequests';
 import Statusbar from '../../global/statusbar';
 
 const external = async (oldItem, newItem, eventType) => {
-    store.getState().setRokuSearchModeSt('roku');
     if (store.getState().wifiNameSt === 'Noky') {
         requests.fetchRoku({ key: 'launch', value: newItem.id });
     } else {
         requests.sendIfttt({ device: 'rokuSala', key: 'app', value: newItem.id });
     }
     const app = store.getState().rokuAppsSt.find(app => app.rokuId === newItem.id);
-    if (app.id !== 'youtube') {
+    // Treat unknown/unlisted Roku app IDs (e.g. Home screen) as non-YouTube so any
+    // stale YouTube selection and queue are still cleared without throwing.
+    if (app?.id !== 'youtube') {
         const videoId = store.getState().selectionsSt.find(el => el.table === 'youtubeVideos')?.id;
         if (videoId) {
             requests.updateSelections({ table: 'youtubeVideos', id: '' });
@@ -25,6 +26,9 @@ const external = async (oldItem, newItem, eventType) => {
 };
 
 const internal = (oldItem, newItem, eventType) => {
+    // Mirror local search-mode reset in `internal` so non-leader clients also
+    // reset when another user switches Roku apps.
+    store.getState().setRokuSearchModeSt('roku');
     if (store.getState().isAppSt) {
         const app = store.getState().rokuAppsSt.find(app => app.rokuId === newItem.id);
         if (app) {
