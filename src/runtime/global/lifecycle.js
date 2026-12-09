@@ -2,6 +2,7 @@ import { store } from '../../store/store';
 import requests from '../../global/globalRequests';
 import utils from '../../utils/utils';
 import BackgroundService from '../global/backgroundService';
+import perfTimer from '../../utils/perfTimer';
 
 class Lifecycle {
     updateUserDevicesTable() {
@@ -38,6 +39,7 @@ class Lifecycle {
 
     onResume = async () => {
         console.log('To Foreground');
+        perfTimer.start('resume', 'resumeStart');
         store.getState().setIsInForegroundSt(true);
 
 
@@ -48,6 +50,7 @@ class Lifecycle {
             console.log('unknown-wifi, updating connection');
             await this.updateConnection();
         }
+        perfTimer.mark('resume', 'connectionUpdated');
         if (store.getState().isConnectedToInternetSt) {
             if (store.getState().userNameDevicesSt) {
                 if (store.getState().isLoadingSt) {
@@ -65,6 +68,8 @@ class Lifecycle {
                 this.updateUserDevicesTable();
             }
         }
+        perfTimer.mark('resume', 'resumeComplete');
+        perfTimer.reset('resume');
     }
 
     onPause = async () => {

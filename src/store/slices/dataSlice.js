@@ -45,7 +45,11 @@ export const createDataSlice = (set) => ({
     setSelectionsSt: (v) => set({ selectionsSt: v }),
     updateTablesSt: (tableName, newItem) => {
         set((state) => {
-            const currentList = state[tableName];
+            // `userDevicesSt` (and other slices) can still be a non-array
+            // sentinel (e.g. `''`) when an early Realtime event arrives before
+            // the initial HTTP snapshot hydrates the table. Treat it as empty
+            // so `.some()` never throws on a cold start.
+            const currentList = Array.isArray(state[tableName]) ? state[tableName] : [];
             const idKey = tableName === 'selectionsSt' ? 'table' : 'id';
             const targetId = newItem[idKey];
             const exists = currentList.some((item) => item[idKey] === targetId);

@@ -1,6 +1,7 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import { store } from '../../store/store';
 import timeSync from '../../utils/timeSync';
+import perfTimer from '../../utils/perfTimer';
 
 export function useMain() {
     // 1. Store / Global State
@@ -28,8 +29,10 @@ export function useMain() {
     const initializedRef = useRef(false);
 
     // 5. Callbacks / Functions
-    const init = useCallback(async (isApp) => {
-        await timeSync.init();
+    const init = useCallback((isApp) => {
+        perfTimer.start('cold-start', 'mainInitStart');
+        // Run time sync in the background so cold start never blocks on timeapi.io.
+        timeSync.init().catch(() => {});
         localStorage.removeItem('userDevices');
         const userName = localStorage.getItem('user-name');
         const userDevice = localStorage.getItem('user-device');
@@ -74,21 +77,24 @@ export function useMain() {
         // }
         setTimeout(() => {
             setIsReadySt(true);
+            perfTimer.mark('cold-start', 'mainReady');
         }, 0);
     }, [setSendEnabledSt, setSimulatePlayStateSt, setLizEnabledSt, setSkipLeaderSt, setUserNameSt, setUserDevicesSt, setIsAppSt, setThemeSt, setUserTypeSt, setScreenSelectedSt, setIsPcSt, setIsInForegroundSt]);
 
-    // 6. Initialisation logic (ran once during first render pass)
-    if (!initializedRef.current) {
+    // 6. Effects — run one-time initialization outside render so synchronous Zustand
+    // hydration never fires mid-render under React 19 StrictMode.
+    useEffect(() => {
+        if (initializedRef.current) return;
+        initializedRef.current = true;
+
         const isApp = window.cordova ? true : false;
         if (isApp) {
-            document.addEventListener('deviceready', async () => {
-                init(isApp);
-            });
-        } else {
-            init(isApp);
+            const onDeviceReady = () => init(true);
+            document.addEventListener('deviceready', onDeviceReady, { once: true });
+            return () => document.removeEventListener('deviceready', onDeviceReady);
         }
-        initializedRef.current = true;
-    }
+        init(false);
+    }, [init]);
 
     return {
         isReadySt,

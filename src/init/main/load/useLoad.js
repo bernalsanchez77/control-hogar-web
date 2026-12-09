@@ -1,12 +1,37 @@
 import { useEffect, useCallback, useRef } from 'react';
-import eruda from 'eruda';
 import supabaseChannels from '../../global/supabaseChannels';
 import viewRouter from '../../global/viewRouter';
 import requests from '../../global/initRequests';
 import Tables from '../../../runtime/tables/tables';
 import events from './events/events';
 import timeSync from '../../../utils/timeSync';
+import perfTimer from '../../../utils/perfTimer';
 import { store } from '../../../store/store';
+
+const REALTIME_TABLES = [
+    'selections',
+    'hdmiSala',
+    'userDevices',
+    'screens',
+    'rokuApps',
+    'youtubeChannels',
+    'youtubeChannelsImages',
+    'cableChannels',
+    'youtubeVideos',
+    'devices',
+];
+
+// Tables without a handler (rokuApps, youtubeChannels, youtubeChannelsImages,
+// cableChannels) still sync Zustand but have no `Tables.on*TableChange` side
+// effects, matching the previous per-table subscriptions.
+const REALTIME_TABLE_HANDLERS = {
+    selections: 'onSelectionsTableChange',
+    hdmiSala: 'onHdmiSalaTableChange',
+    userDevices: 'onUserDevicesTableChange',
+    screens: 'onScreensTableChange',
+    youtubeVideos: 'onYoutubeVideosTableChange',
+    devices: 'onDevicesTableChange',
+};
 
 export function useLoad() {
     // 1. Store / Global State
@@ -17,7 +42,6 @@ export function useLoad() {
     const userNameDevicesSt = store(v => v.userNameDevicesSt);
     const wifiNameSt = store(v => v.wifiNameSt);
     const supabaseTimeoutSt = store(v => v.supabaseTimeoutSt);
-    const setSupabaseTimeoutSt = store(v => v.supabaseSetTimeoutSt);
     const updateTablesSt = store((v) => v.updateTablesSt);
     const setTableSt = store((v) => v.setTableSt);
     const screensSt = store(v => v.screensSt);
@@ -33,85 +57,69 @@ export function useLoad() {
     const isReadyRef = useRef(false);
 
     // 3. Callbacks / Functions
-    const subscribeToSupabaseChannel = useCallback(async (tableName, callback) => {
-        let response = '';
-        await supabaseChannels.subscribeToSupabaseChannel(tableName, async (change) => {
-            if (change.eventType === 'INSERT' || change.eventType === 'UPDATE') {
-                updateTablesSt(tableName + 'St', change.new);
-                if (callback) {
-                    await callback(change.old, change.new, change.eventType);
-                }
-            }
-        }, true).then((res) => {
-            if (res.success) {
-                response = 'SUBSCRIBED';
-                setSupabaseTimeoutSt(false);
-            } else {
-                switch (res.msg) {
-                    case 'TIMED_OUT':
-                        response = res.msg;
-                        setSupabaseTimeoutSt(true);
-                        break;
-                    case 'CHANNEL_ERROR':
-                    case 'CLOSED':
-                    default:
-                        response = res.msg;
-                        setSupabaseTimeoutSt(false);
-                }
-            }
-        }).catch((res) => {
-            response = res.msg;
-        });
-        return response;
-    }, [setSupabaseTimeoutSt, updateTablesSt]);
+    /**
+     * Subscribes once to the multiplexed `db-changes` channel and wires each
+     * table's Realtime events to its original Zustand + `Tables` behavior.
+     */
+    const subscribeToRealtime = useCallback(async () => {
+        const tableCallbacks = {};
 
-    const setData = useCallback(async (tableName, data, returnTable, callback) => {
-        let subscriptionResponse = '';
-        let table = data || await requests.getTable(tableName);
+        REALTIME_TABLES.forEach((tableName) => {
+            tableCallbacks[tableName] = async (change) => {
+                // DELETE carries no authoritative row payload; only
+                // INSERT/UPDATE need to sync state and run table handlers.
+                if (change.eventType !== 'INSERT' && change.eventType !== 'UPDATE') return;
+
+                updateTablesSt(tableName + 'St', change.new);
+
+                const handlerName = REALTIME_TABLE_HANDLERS[tableName];
+                const handler = handlerName ? Tables[handlerName] : null;
+                if (typeof handler === 'function') {
+                    await handler.call(Tables, change.old, change.new, change.eventType);
+                }
+            };
+        });
+
+        try {
+            const response = await supabaseChannels.subscribe(tableCallbacks);
+            return response && response.success ? 'SUBSCRIBED' : response?.msg;
+        } catch (error) {
+            console.error('Failed to subscribe to the Realtime channel:', error);
+            return 'CHANNEL_ERROR';
+        }
+    }, [updateTablesSt]);
+
+    /**
+     * Fetches (or reuses cached) table data and hydrates Zustand. Realtime
+     * subscription is intentionally handled once by `subscribeToRealtime()`.
+     */
+    const setData = useCallback(async (tableName, data, returnTable) => {
+        const table = data || await requests.getTable(tableName);
         if (table && table.status === 200 && table.data) {
             setTableSt(tableName + 'St', table.data);
-            const tableChannel = supabaseChannels.getSupabaseChannelState(tableName);
-            if (tableChannel?.channel) {
-                const state = tableChannel.channel.state;
-                if (state === 'joined') {
-                    subscriptionResponse = 'SUBSCRIBED';
-                } else {
-                    if (tableChannel.subscribed) {
-                        await supabaseChannels.unsubscribeFromSupabaseChannel(tableName);
-                    }
-                    subscriptionResponse = await subscribeToSupabaseChannel(tableName, callback);
-                }
-            } else {
-                subscriptionResponse = await subscribeToSupabaseChannel(tableName, callback);
-            }
-            if (returnTable) {
-                return table.data;
-            } else {
-                return { table, subscriptionResponse };
-            }
-        } else {
-            return { table: null };
+            return returnTable ? table.data : { table };
         }
-    }, [subscribeToSupabaseChannel, setTableSt]);
+        return { table: null };
+    }, [setTableSt]);
 
-    const saveTableDataInLocalStorage = useCallback(async (tableName, callback) => {
-        const tableData = await setData(tableName, null, true, callback);
+    const saveTableDataInLocalStorage = useCallback(async (tableName) => {
+        const tableData = await setData(tableName, null, true);
         if (Array.isArray(tableData)) {
             localStorage.setItem(tableName, JSON.stringify(tableData));
         }
     }, [setData]);
 
-    const handleData = useCallback(async (selectionsTable, tableName, callback) => {
+    const handleData = useCallback(async (selectionsTable, tableName) => {
         if (selectionsTable.table.data.find((sl) => sl.table === 'cache').id === 'on') {
             const tableData = localStorage.getItem(tableName);
             if (tableData) {
                 const table = { data: JSON.parse(tableData), status: 200 };
-                await setData(tableName, table, false, callback);
+                await setData(tableName, table, false);
             } else {
-                await saveTableDataInLocalStorage(tableName, callback);
+                await saveTableDataInLocalStorage(tableName);
             }
         } else {
-            await saveTableDataInLocalStorage(tableName, callback);
+            await saveTableDataInLocalStorage(tableName);
         }
     }, [saveTableDataInLocalStorage, setData]);
 
@@ -119,27 +127,36 @@ export function useLoad() {
         // if (store.getState().isLoadingSt) return;
 
         // console.log('load');
+        if (isFirstLoad) {
+            perfTimer.mark('cold-start', 'loadStart');
+        }
+        let uiVisibleMarked = false;
+        const hideLoadingMessage = () => {
+            setIsLoadingMessageShowingSt(false);
+            if (isFirstLoad && !uiVisibleMarked) {
+                uiVisibleMarked = true;
+                perfTimer.mark('cold-start', 'uiVisible');
+            }
+        };
         store.getState().setIsLoadingSt(true);
         // if (isFirstLoad) {
         //     setIsLoadingMessageShowingSt(true);
         // }
 
-        const selectionsTable = await setData('selections', null, false, (oldItem, newItem, eventType) => {
-            Tables.onSelectionsTableChange(oldItem, newItem, eventType);
-        });
+        // Fetch selections and open the single multiplexed Realtime channel
+        // concurrently: cold start now performs one WebSocket JOIN instead of
+        // one per table, and loading only continues once both succeed.
+        const [selectionsTable, subscriptionResponse] = await Promise.all([
+            setData('selections', null, false),
+            subscribeToRealtime(),
+        ]);
 
-        if (selectionsTable.table && selectionsTable.subscriptionResponse === 'SUBSCRIBED') {
-            await setData('hdmiSala', null, false, async (oldItem, newItem, eventType) => {
-                Tables.onHdmiSalaTableChange(oldItem, newItem, eventType);
-            });
+        if (selectionsTable.table && subscriptionResponse === 'SUBSCRIBED') {
+            await setData('hdmiSala', null, false);
             const userDevicesTable = localStorage.getItem('userDevices');
             const userDevices = userDevicesTable ? JSON.parse(userDevicesTable) : null;
-            await setData('userDevices', userDevices, false, (oldItem, newItem, eventType) => {
-                Tables.onUserDevicesTableChange(oldItem, newItem, eventType);
-            });
-            await setData('screens', null, false, async (oldItem, newItem, eventType) => {
-                Tables.onScreensTableChange(oldItem, newItem, eventType);
-            });
+            await setData('userDevices', userDevices, false);
+            await setData('screens', null, false);
 
             const hdmiSelectionId = store.getState().selectionsSt.find(el => el.table === 'hdmiSala')?.id;
             if (hdmiSelectionId) {
@@ -150,45 +167,50 @@ export function useLoad() {
             await handleData(selectionsTable, 'youtubeChannelsImages');
             await handleData(selectionsTable, 'cableChannels');
             if (store.getState().viewSt.roku.apps.selected === 'youtube') {
-                await setData('youtubeVideos', null, false, (oldItem, newItem, eventType) => {
-                    Tables.onYoutubeVideosTableChange(oldItem, newItem, eventType);
-                });
-                setIsLoadingMessageShowingSt(false);
+                await setData('youtubeVideos', null, false);
+                hideLoadingMessage();
             } else {
-                setIsLoadingMessageShowingSt(false);
-                await setData('youtubeVideos', null, false, (oldItem, newItem, eventType) => {
-                    Tables.onYoutubeVideosTableChange(oldItem, newItem, eventType);
-                });
+                hideLoadingMessage();
+                await setData('youtubeVideos', null, false);
             }
-            await setData('devices', null, false, (oldItem, newItem, eventType) => {
-                Tables.onDevicesTableChange(oldItem, newItem, eventType);
-            });
+            await setData('devices', null, false);
         } else {
-            setIsLoadingMessageShowingSt(false);
+            hideLoadingMessage();
         }
         store.getState().setIsLoadingSt(false);
+        if (isFirstLoad) {
+            perfTimer.mark('cold-start', 'loadComplete');
+            perfTimer.reset('cold-start');
+        }
 
-        requests.updateTable({
-            id: store.getState().userNameDevicesSt,
-            table: 'userDevices',
-            date: store.getState().userDevicesSt.find(el => el.id === store.getState().userNameDevicesSt)?.date,
-            isInForeground: store.getState().isInForegroundSt,
-            isInPresence: true,
-            wifiName: store.getState().wifiNameSt,
-            networkType: store.getState().networkTypeSt,
-            screenSelected: store.getState().screenSelectedSt,
-            isConnectedToInternet: true,
-            initDate: timeSync.getSyncedIsoString(),
-        });
-    }, [setData, setIsLoadingMessageShowingSt, handleData]);
+        // Only write userDevices once the table actually hydrated. On a failed
+        // or timed-out cold start `userDevicesSt` is still `''` (userSlice
+        // default), so `.find` would throw a TypeError.
+        if (Array.isArray(store.getState().userDevicesSt)) {
+            requests.updateTable({
+                id: store.getState().userNameDevicesSt,
+                table: 'userDevices',
+                date: store.getState().userDevicesSt.find(el => el.id === store.getState().userNameDevicesSt)?.date,
+                isInForeground: store.getState().isInForegroundSt,
+                isInPresence: true,
+                wifiName: store.getState().wifiNameSt,
+                networkType: store.getState().networkTypeSt,
+                screenSelected: store.getState().screenSelectedSt,
+                isConnectedToInternet: true,
+                initDate: timeSync.getSyncedIsoString(),
+            });
+        }
+    }, [setData, setIsLoadingMessageShowingSt, handleData, subscribeToRealtime]);
 
     const onSupabaseTimeout = async () => {
         await load();
     };
 
     const init = useCallback(async () => {
-        if (localStorage.getItem('user-type') !== 'guest' && localStorage.getItem('user-type') !== 'owner') {
-            eruda.init();
+        if (localStorage.getItem('user-type') === 'dev') {
+            import('eruda')
+                .then((mod) => mod.default.init())
+                .catch((err) => console.error('Failed to load eruda:', err));
         }
         await load(true);
 
@@ -207,6 +229,24 @@ export function useLoad() {
         );
         return unsub;
     }, [userNameDevicesSt, load]);
+
+    useEffect(() => {
+        // The channel may auto-recover in the background and clear
+        // `supabaseTimeoutSt` without `load()` ever running again, leaving the
+        // tables skipped by the failed cold start empty. Trigger the existing
+        // isLoadingSt → load() listener (same pattern as lifecycle resume) so
+        // the reload runs exactly once.
+        const unsub = store.subscribe((newState, oldState) => {
+            const wasTimedOut = oldState.supabaseTimeoutSt === true;
+            const recovered = newState.supabaseTimeoutSt === false;
+            const tablesMissing = (newState.screensSt || []).length === 0 ||
+                (newState.hdmiSalaSt || []).length === 0;
+            if (wasTimedOut && recovered && !newState.isLoadingSt && tablesMissing) {
+                store.getState().setIsLoadingSt(true);
+            }
+        });
+        return unsub;
+    }, []);
 
     useEffect(() => {
         if (isAppSt) {
