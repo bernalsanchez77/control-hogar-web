@@ -20,6 +20,10 @@ class Requests {
     return request._genericRequest('getTableFromSupabase', { table }, 'get');
   }
 
+  async getTables(tables) {
+    return request._genericRequest('getTablesFromSupabase', { tables: tables.join(',') }, 'get');
+  }
+
   async searchYoutube(text) {
     const res = await request._genericRequest('getVideosFromYoutube', { q: text }, 'get');
     return res && res.status === 200 ? res.data.items : null;

@@ -89,3 +89,39 @@ describe('initRequests.upsertTable', () => {
     await expect(requests.upsertTable({ table: 'youtubeChannels' })).rejects.toBe(failure);
   });
 });
+
+describe('initRequests.getTables', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    request._genericRequest.mockResolvedValue({ status: 200, data: {} });
+  });
+
+  it('requests every table in one batched GET call', async () => {
+    const result = await requests.getTables(['selections', 'screens', 'devices']);
+
+    expect(request._genericRequest).toHaveBeenCalledTimes(1);
+    expect(request._genericRequest).toHaveBeenCalledWith(
+      'getTablesFromSupabase',
+      { tables: 'selections,screens,devices' },
+      'get',
+    );
+    expect(result).toEqual({ status: 200, data: {} });
+  });
+
+  it('keeps the legacy per-table helper on its original endpoint', async () => {
+    await requests.getTable('screens');
+
+    expect(request._genericRequest).toHaveBeenCalledWith(
+      'getTableFromSupabase',
+      { table: 'screens' },
+      'get',
+    );
+  });
+
+  it('propagates a transport rejection unchanged', async () => {
+    const failure = new Error('batch transport failed');
+    request._genericRequest.mockRejectedValueOnce(failure);
+
+    await expect(requests.getTables(['selections'])).rejects.toBe(failure);
+  });
+});

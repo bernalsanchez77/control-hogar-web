@@ -21,6 +21,60 @@ const REALTIME_TABLES = [
     'devices',
 ];
 
+// Tables fetched fresh on every load (mutable per-user data) versus the
+// rarely-changing tables that may be served from `localStorage` when the
+// household has `cache === 'on'`.
+const DYNAMIC_TABLES = [
+    'selections',
+    'hdmiSala',
+    'userDevices',
+    'screens',
+    'youtubeVideos',
+    'devices',
+];
+
+const CACHEABLE_TABLES = [
+    'rokuApps',
+    'youtubeChannels',
+    'youtubeChannelsImages',
+    'cableChannels',
+];
+
+/**
+ * Reads the cacheable static tables from `localStorage`.
+ *
+ * Returns `{ cached, missing }`: `cached` holds only entries that parse to an
+ * array (the shape every table must have), while `missing` lists absent,
+ * corrupt, or non-array entries so they can be included in the batch fetch.
+ * Parsing is guarded so one bad entry can never abort the cold start.
+ */
+function readCachedStaticTables() {
+    const cached = {};
+    const missing = [];
+
+    CACHEABLE_TABLES.forEach((tableName) => {
+        try {
+            const rawTable = localStorage.getItem(tableName);
+            if (!rawTable) {
+                missing.push(tableName);
+                return;
+            }
+
+            const parsedTable = JSON.parse(rawTable);
+            if (Array.isArray(parsedTable)) {
+                cached[tableName] = parsedTable;
+            } else {
+                missing.push(tableName);
+            }
+        } catch (error) {
+            console.error(`Failed to read cached "${tableName}" table:`, error);
+            missing.push(tableName);
+        }
+    });
+
+    return { cached, missing };
+}
+
 // Tables without a handler (rokuApps, youtubeChannels, youtubeChannelsImages,
 // cableChannels) still sync Zustand but have no `Tables.on*TableChange` side
 // effects, matching the previous per-table subscriptions.
@@ -89,40 +143,6 @@ export function useLoad() {
         }
     }, [updateTablesSt]);
 
-    /**
-     * Fetches (or reuses cached) table data and hydrates Zustand. Realtime
-     * subscription is intentionally handled once by `subscribeToRealtime()`.
-     */
-    const setData = useCallback(async (tableName, data, returnTable) => {
-        const table = data || await requests.getTable(tableName);
-        if (table && table.status === 200 && table.data) {
-            setTableSt(tableName + 'St', table.data);
-            return returnTable ? table.data : { table };
-        }
-        return { table: null };
-    }, [setTableSt]);
-
-    const saveTableDataInLocalStorage = useCallback(async (tableName) => {
-        const tableData = await setData(tableName, null, true);
-        if (Array.isArray(tableData)) {
-            localStorage.setItem(tableName, JSON.stringify(tableData));
-        }
-    }, [setData]);
-
-    const handleData = useCallback(async (selectionsTable, tableName) => {
-        if (selectionsTable.table.data.find((sl) => sl.table === 'cache').id === 'on') {
-            const tableData = localStorage.getItem(tableName);
-            if (tableData) {
-                const table = { data: JSON.parse(tableData), status: 200 };
-                await setData(tableName, table, false);
-            } else {
-                await saveTableDataInLocalStorage(tableName);
-            }
-        } else {
-            await saveTableDataInLocalStorage(tableName);
-        }
-    }, [saveTableDataInLocalStorage, setData]);
-
     const load = useCallback(async (isFirstLoad = false) => {
         // if (store.getState().isLoadingSt) return;
 
@@ -143,40 +163,88 @@ export function useLoad() {
         //     setIsLoadingMessageShowingSt(true);
         // }
 
-        // Fetch selections and open the single multiplexed Realtime channel
-        // concurrently: cold start now performs one WebSocket JOIN instead of
-        // one per table, and loading only continues once both succeed.
-        const [selectionsTable, subscriptionResponse] = await Promise.all([
-            setData('selections', null, false),
+        // Serve the rarely-changing static tables from `localStorage` when
+        // possible; anything absent or corrupt is fetched in the same batch.
+        const { cached, missing } = readCachedStaticTables();
+        const tablesToFetch = [...DYNAMIC_TABLES, ...missing];
+
+        // One batched HTTP request and one WebSocket JOIN start together, so
+        // the cold start no longer serializes 6-10 table fetches behind the
+        // Realtime handshake. Both must settle before the UI is clickable.
+        const [batchResponse, subscriptionResponse] = await Promise.all([
+            requests.getTables(tablesToFetch),
             subscribeToRealtime(),
         ]);
 
-        if (selectionsTable.table && subscriptionResponse === 'SUBSCRIBED') {
-            await setData('hdmiSala', null, false);
-            const userDevicesTable = localStorage.getItem('userDevices');
-            const userDevices = userDevicesTable ? JSON.parse(userDevicesTable) : null;
-            await setData('userDevices', userDevices, false);
-            await setData('screens', null, false);
+        const batchData = batchResponse && batchResponse.status === 200 &&
+            batchResponse.data && typeof batchResponse.data === 'object'
+            ? batchResponse.data
+            : null;
+
+        // Single source of truth for "this load actually hydrated state".
+        // Both hydration and the userDevices presence write key off it, so a
+        // malformed 200 payload can never trigger side effects on a resume
+        // where `userDevicesSt` is already an array.
+        const canHydrate = Boolean(
+            batchData && Array.isArray(batchData.selections) && subscriptionResponse === 'SUBSCRIBED'
+        );
+
+        if (canHydrate) {
+            // Hydrate every table returned by the batch. Guarding on
+            // `Array.isArray` keeps a malformed response from overwriting a
+            // good Zustand slice with `undefined`/an object.
+            Object.keys(batchData).forEach((tableName) => {
+                if (Array.isArray(batchData[tableName])) {
+                    setTableSt(tableName + 'St', batchData[tableName]);
+                }
+            });
+
+            // Persist freshly fetched static tables (cache misses/corrupt
+            // entries) so the next cold start can reuse them.
+            CACHEABLE_TABLES.forEach((tableName) => {
+                if (Array.isArray(batchData[tableName])) {
+                    localStorage.setItem(tableName, JSON.stringify(batchData[tableName]));
+                }
+            });
+
+            const isCacheOn = batchData.selections.find((sl) => sl.table === 'cache')?.id === 'on';
+
+            if (isCacheOn) {
+                // `cache === 'on'`: prefer the cached static tables.
+                Object.keys(cached).forEach((tableName) => {
+                    setTableSt(tableName + 'St', cached[tableName]);
+                });
+            } else {
+                // `cache !== 'on'`: the static tables skipped from the first
+                // batch still need a refresh, but they fit in one request.
+                const skippedTables = Object.keys(cached);
+                if (skippedTables.length > 0) {
+                    const fallbackResponse = await requests.getTables(skippedTables);
+                    const fallbackData = fallbackResponse && fallbackResponse.status === 200 &&
+                        fallbackResponse.data && typeof fallbackResponse.data === 'object'
+                        ? fallbackResponse.data
+                        : null;
+
+                    skippedTables.forEach((tableName) => {
+                        if (fallbackData && Array.isArray(fallbackData[tableName])) {
+                            setTableSt(tableName + 'St', fallbackData[tableName]);
+                            localStorage.setItem(tableName, JSON.stringify(fallbackData[tableName]));
+                        } else {
+                            // Fallback failed: keep the cached rows rather
+                            // than emptying a static table mid-session.
+                            setTableSt(tableName + 'St', cached[tableName]);
+                        }
+                    });
+                }
+            }
 
             const hdmiSelectionId = store.getState().selectionsSt.find(el => el.table === 'hdmiSala')?.id;
             if (hdmiSelectionId) {
                 await viewRouter.onHdmiSalaTableChange(hdmiSelectionId);
             }
-            await handleData(selectionsTable, 'rokuApps');
-            await handleData(selectionsTable, 'youtubeChannels');
-            await handleData(selectionsTable, 'youtubeChannelsImages');
-            await handleData(selectionsTable, 'cableChannels');
-            if (store.getState().viewSt.roku.apps.selected === 'youtube') {
-                await setData('youtubeVideos', null, false);
-                hideLoadingMessage();
-            } else {
-                hideLoadingMessage();
-                await setData('youtubeVideos', null, false);
-            }
-            await setData('devices', null, false);
-        } else {
-            hideLoadingMessage();
         }
+
+        hideLoadingMessage();
         store.getState().setIsLoadingSt(false);
         if (isFirstLoad) {
             perfTimer.mark('cold-start', 'loadComplete');
@@ -186,7 +254,7 @@ export function useLoad() {
         // Only write userDevices once the table actually hydrated. On a failed
         // or timed-out cold start `userDevicesSt` is still `''` (userSlice
         // default), so `.find` would throw a TypeError.
-        if (Array.isArray(store.getState().userDevicesSt)) {
+        if (canHydrate && Array.isArray(store.getState().userDevicesSt)) {
             requests.updateTable({
                 id: store.getState().userNameDevicesSt,
                 table: 'userDevices',
@@ -200,7 +268,7 @@ export function useLoad() {
                 initDate: timeSync.getSyncedIsoString(),
             });
         }
-    }, [setData, setIsLoadingMessageShowingSt, handleData, subscribeToRealtime]);
+    }, [setTableSt, setIsLoadingMessageShowingSt, subscribeToRealtime]);
 
     const onSupabaseTimeout = async () => {
         await load();
